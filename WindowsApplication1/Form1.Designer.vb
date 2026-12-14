@@ -41,6 +41,8 @@ Partial Class Main
         Me.MenuStrip1 = New System.Windows.Forms.MenuStrip()
         Me.FTPToolStripMenuItem = New System.Windows.Forms.ToolStripMenuItem()
         Me.FTPToolStripMenuItem1 = New System.Windows.Forms.ToolStripMenuItem()
+        Me.dtpData = New System.Windows.Forms.DateTimePicker()
+        Me.Label5 = New System.Windows.Forms.Label()
         CType(Me.numericRegistros, System.ComponentModel.ISupportInitialize).BeginInit()
         Me.GroupBox1.SuspendLayout()
         Me.GroupBox2.SuspendLayout()
@@ -221,11 +223,31 @@ Partial Class Main
         Me.FTPToolStripMenuItem1.Size = New System.Drawing.Size(93, 22)
         Me.FTPToolStripMenuItem1.Text = "FTP"
         '
+        'dtpData
+        '
+        Me.dtpData.CustomFormat = "dd/MM/yyyy"
+        Me.dtpData.Format = System.Windows.Forms.DateTimePickerFormat.Custom
+        Me.dtpData.Location = New System.Drawing.Point(136, 5)
+        Me.dtpData.Name = "dtpData"
+        Me.dtpData.Size = New System.Drawing.Size(93, 20)
+        Me.dtpData.TabIndex = 6
+        '
+        'Label5
+        '
+        Me.Label5.AutoSize = True
+        Me.Label5.Location = New System.Drawing.Point(104, 8)
+        Me.Label5.Name = "Label5"
+        Me.Label5.Size = New System.Drawing.Size(30, 13)
+        Me.Label5.TabIndex = 7
+        Me.Label5.Text = "Data"
+        '
         'Main
         '
         Me.AutoScaleDimensions = New System.Drawing.SizeF(6.0!, 13.0!)
         Me.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font
         Me.ClientSize = New System.Drawing.Size(248, 413)
+        Me.Controls.Add(Me.Label5)
+        Me.Controls.Add(Me.dtpData)
         Me.Controls.Add(Me.StatusStrip1)
         Me.Controls.Add(Me.MenuStrip1)
         Me.Controls.Add(Me.GroupBox2)
@@ -273,4 +295,6 @@ Partial Class Main
     Friend WithEvents MenuStrip1 As MenuStrip
     Friend WithEvents FTPToolStripMenuItem As ToolStripMenuItem
     Friend WithEvents FTPToolStripMenuItem1 As ToolStripMenuItem
+    Friend WithEvents dtpData As DateTimePicker
+    Friend WithEvents Label5 As Label
 End Class

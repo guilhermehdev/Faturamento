@@ -1,5 +1,6 @@
 ﻿
 Imports System.Runtime.InteropServices
+Imports System.Globalization
 Imports System.Text.RegularExpressions
 
 Public Class Main
@@ -18,6 +19,57 @@ Public Class Main
     Declare Auto Function ShowWindow Lib "User32.dll" (ByVal handle As IntPtr, ByVal nCmdShow As Integer) As Boolean
     Declare Auto Function IsIconic Lib "User32.dll" (ByVal handle As IntPtr) As Boolean
 
+    Private Delegate Function EnumChildWindowCallback(ByVal hWnd As IntPtr, ByVal lParam As IntPtr) As Boolean
+
+    <DllImport("user32.dll", SetLastError:=True)>
+    Private Shared Function EnumChildWindows(ByVal hWndParent As IntPtr, ByVal callback As EnumChildWindowCallback, ByVal lParam As IntPtr) As Boolean
+    End Function
+
+    <DllImport("user32.dll", CharSet:=CharSet.Unicode, SetLastError:=True)>
+    Private Shared Function GetWindowTextLength(ByVal hWnd As IntPtr) As Integer
+    End Function
+
+    <DllImport("user32.dll", CharSet:=CharSet.Unicode, SetLastError:=True)>
+    Private Shared Function GetWindowText(ByVal hWnd As IntPtr, ByVal text As System.Text.StringBuilder, ByVal maxLength As Integer) As Integer
+    End Function
+
+    <DllImport("user32.dll", CharSet:=CharSet.Unicode, SetLastError:=True)>
+    Private Shared Function SetWindowText(ByVal hWnd As IntPtr, ByVal text As String) As Boolean
+    End Function
+
+    <StructLayout(LayoutKind.Sequential)>
+    Private Structure JanelaRect
+        Public Esquerda As Integer
+        Public Superior As Integer
+        Public Direita As Integer
+        Public Inferior As Integer
+    End Structure
+
+    <DllImport("user32.dll", SetLastError:=True)>
+    Private Shared Function GetWindowRect(ByVal hWnd As IntPtr, ByRef rect As JanelaRect) As Boolean
+    End Function
+
+    <DllImport("user32.dll", SetLastError:=True)>
+    Private Shared Function SetCursorPos(ByVal x As Integer, ByVal y As Integer) As Boolean
+    End Function
+
+    <DllImport("user32.dll", SetLastError:=True)>
+    Private Shared Sub mouse_event(ByVal flags As UInteger, ByVal x As UInteger, ByVal y As UInteger,
+                                   ByVal data As UInteger, ByVal extraInfo As IntPtr)
+    End Sub
+
+    Private Const MouseLeftDown As UInteger = &H2
+    Private Const MouseLeftUp As UInteger = &H4
+
+    Private Const JanelaConferencia As String = "PM768 - Conferência de Atendimentos - Tabela Unificada"
+    Private Const JanelaEncaminharAtendimento As String = "PM765 - Encaminhar Atendimento"
+
+    Private _observadorJanelaConferencia As System.Windows.Forms.Timer
+    Private _ultimaJanelaAtualizada As IntPtr = IntPtr.Zero
+    Private _ultimaDataAtualizada As String = String.Empty
+    Private _ultimaJanelaEncaminhamentoAtualizada As IntPtr = IntPtr.Zero
+    Private _ultimoDataHoraEncaminhamentoAtualizado As String = String.Empty
+
     ' --- API Windows para ouvir alterações no clipboard ---
     <DllImport("user32.dll", SetLastError:=True)>
     Private Shared Function AddClipboardFormatListener(hWnd As IntPtr) As Boolean
@@ -29,7 +81,7 @@ Public Class Main
 
     Private Const WM_CLIPBOARDUPDATE As Integer = &H31D
 
-    Private Sub StartOrShowProcess(ByVal strProcessName As String)
+    Private Function StartOrShowProcess(ByVal strProcessName As String) As IntPtr
         Try
             Dim handle As IntPtr
             Dim proc As Process() = Process.GetProcessesByName(strProcessName)
@@ -40,20 +92,220 @@ Public Class Main
                     If handle <> 0 Then
                         ShowWindow(handle, 9)
                         SetForegroundWindow(handle)
+                        Return handle
                     End If
 
                 Next
             Else 'Not running or started...
-                Process.Start(strProcessName)
+                Dim novoProcesso As Process = Process.Start(strProcessName)
+                If novoProcesso IsNot Nothing Then
+                    Try
+                        novoProcesso.WaitForInputIdle(5000)
+                    Catch
+                        ' Alguns processos não permitem WaitForInputIdle.
+                    End Try
+
+                    handle = novoProcesso.MainWindowHandle
+                    If handle <> 0 Then
+                        SetForegroundWindow(handle)
+                        Return handle
+                    End If
+                End If
             End If
 
         Catch ex As Exception
-            'Handle your error...
+            ' O processo pode não estar instalado ou pode estar sendo iniciado.
         End Try
+
+        Return FindWindow(Nothing, JanelaConferencia)
+    End Function
+
+    Private Function TextoDaJanela(ByVal hWnd As IntPtr) As String
+        Dim tamanho As Integer = GetWindowTextLength(hWnd)
+        If tamanho <= 0 Then Return String.Empty
+
+        Dim texto As New System.Text.StringBuilder(tamanho + 1)
+        GetWindowText(hWnd, texto, texto.Capacity)
+        Return texto.ToString().Trim()
+    End Function
+
+    Private Function PreencherDataConsulta(ByVal janela As IntPtr) As Boolean
+        Dim dataConsulta As String = dtpData.Value.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture)
+        Dim campoEncontrado As Boolean = False
+
+        ' Primeiro tenta localizar diretamente o controle que contém a data atual.
+        ' Isso evita depender da posição do foco ou da quantidade de TABs da tela.
+        If janela <> IntPtr.Zero Then
+            Dim callback As EnumChildWindowCallback = Nothing
+            callback = Function(hWnd, lParam)
+                           Dim textoAtual As String = TextoDaJanela(hWnd)
+                           Dim dataAtual As DateTime
+                           Dim formatos() As String = {"dd/MM/yyyy", "d/M/yyyy"}
+
+                           If DateTime.TryParseExact(textoAtual, formatos, CultureInfo.InvariantCulture,
+                                                     DateTimeStyles.None, dataAtual) Then
+                               campoEncontrado = SetWindowText(hWnd, dataConsulta)
+                               Return Not campoEncontrado
+                           End If
+
+                           Return True
+                       End Function
+
+            EnumChildWindows(janela, callback, IntPtr.Zero)
+        End If
+
+        If campoEncontrado Then Return True
+
+        ' Fallback para controles que não expõem o texto pela API do Windows.
+        ' A tela da Prefeitura abre com o campo Consulta selecionado, portanto
+        ' Ctrl+A/Ctrl+V altera somente o conteúdo desse campo.
+        If janela <> IntPtr.Zero Then
+            SetForegroundWindow(janela)
+            Threading.Thread.Sleep(100)
+            Clipboard.SetText(dataConsulta)
+            SendKeys.SendWait("^a")
+            SendKeys.SendWait("^v")
+            Return True
+        End If
+
+        Return False
+    End Function
+
+    Private Function PreencherDataHoraEncaminhamento(ByVal janela As IntPtr) As Boolean
+        Dim dataHoraAtendimento As DateTime = dtpData.Value.Date.Add(DateTime.Now.TimeOfDay)
+        Dim dataAtendimento As String = dataHoraAtendimento.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture)
+        Dim horaAtendimento As String = dataHoraAtendimento.ToString("HH:mm", CultureInfo.InvariantCulture)
+        Dim dataAtualizada As Boolean = False
+        Dim horaAtualizada As Boolean = False
+
+        If janela = IntPtr.Zero Then Return False
+
+        Dim callback As EnumChildWindowCallback = Nothing
+        callback = Function(hWnd, lParam)
+                       Dim textoAtual As String = TextoDaJanela(hWnd)
+                       Dim valorDataHora As DateTime
+                       Dim formatosDataHora() As String = {"dd/MM/yyyy HH:mm", "d/M/yyyy H:mm"}
+                       Dim formatosData() As String = {"dd/MM/yyyy", "d/M/yyyy"}
+                       Dim formatosHora() As String = {"HH:mm", "H:mm"}
+
+                       If DateTime.TryParseExact(textoAtual, formatosDataHora, CultureInfo.InvariantCulture,
+                                                 DateTimeStyles.None, valorDataHora) Then
+                           If SetWindowText(hWnd, dataHoraAtendimento.ToString("dd/MM/yyyy HH:mm")) Then
+                               dataAtualizada = True
+                               horaAtualizada = True
+                           End If
+                       ElseIf DateTime.TryParseExact(textoAtual, formatosData, CultureInfo.InvariantCulture,
+                                                     DateTimeStyles.None, valorDataHora) Then
+                           dataAtualizada = SetWindowText(hWnd, dataAtendimento) OrElse dataAtualizada
+                       ElseIf DateTime.TryParseExact(textoAtual, formatosHora, CultureInfo.InvariantCulture,
+                                                     DateTimeStyles.None, valorDataHora) Then
+                           horaAtualizada = SetWindowText(hWnd, horaAtendimento) OrElse horaAtualizada
+                       End If
+
+                       Return Not (dataAtualizada AndAlso horaAtualizada)
+                   End Function
+
+        EnumChildWindows(janela, callback, IntPtr.Zero)
+
+        If dataAtualizada AndAlso horaAtualizada Then Return True
+
+        ' Os campos do PM765 são controles mascarados que, em algumas versões,
+        ' não retornam texto pela API do Windows. Nesse caso, usa a posição fixa
+        ' desses dois campos dentro da janela e preenche por teclado.
+        Dim rect As JanelaRect
+        If Not GetWindowRect(janela, rect) Then Return False
+
+        SetForegroundWindow(janela)
+        Threading.Thread.Sleep(100)
+
+        ' Coordenadas relativas à janela PM765:
+        ' Data: aproximadamente x=50, y=160 | Hora: aproximadamente x=100, y=160.
+        If Not PreencherCampoPorClique(rect.Esquerda + 50, rect.Superior + 160, dataAtendimento) Then Return False
+        If Not PreencherCampoPorClique(rect.Esquerda + 100, rect.Superior + 160, horaAtendimento) Then Return False
+
+        Return True
+    End Function
+
+    Private Function PreencherCampoPorClique(ByVal x As Integer, ByVal y As Integer, ByVal valor As String) As Boolean
+        If Not SetCursorPos(x, y) Then Return False
+
+        mouse_event(MouseLeftDown, 0, 0, 0, IntPtr.Zero)
+        mouse_event(MouseLeftUp, 0, 0, 0, IntPtr.Zero)
+        Threading.Thread.Sleep(50)
+        SendKeys.SendWait("^a")
+        SendKeys.SendWait(valor)
+        Return True
+    End Function
+
+    Private Function PrepararDataConsulta() As Boolean
+        Dim janela As IntPtr = StartOrShowProcess("Prefeitura")
+        If janela = IntPtr.Zero Then
+            janela = FindWindow(Nothing, JanelaConferencia)
+        End If
+
+        If janela = IntPtr.Zero Then
+            MsgBox("Não foi possível localizar a tela da Prefeitura.", MsgBoxStyle.Exclamation)
+            Return False
+        End If
+
+        If Not PreencherDataConsulta(janela) Then
+            MsgBox("Não foi possível preencher o campo Consulta.", MsgBoxStyle.Exclamation)
+            Return False
+        End If
+
+        Return True
+    End Function
+
+    Private Sub AtualizarDataConsultaSeAberta()
+        Dim janela As IntPtr = FindWindow(Nothing, JanelaConferencia)
+        If janela = IntPtr.Zero Then
+            ' Permite que uma nova abertura seja detectada novamente.
+            _ultimaJanelaAtualizada = IntPtr.Zero
+            _ultimaDataAtualizada = String.Empty
+            Return
+        End If
+
+        Dim dataConsulta As String = dtpData.Value.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture)
+        If janela = _ultimaJanelaAtualizada AndAlso dataConsulta = _ultimaDataAtualizada Then Return
+
+        If PreencherDataConsulta(janela) Then
+            _ultimaJanelaAtualizada = janela
+            _ultimaDataAtualizada = dataConsulta
+        End If
+    End Sub
+
+    Private Sub AtualizarDataHoraEncaminhamentoSeAberta()
+        Dim janela As IntPtr = FindWindow(Nothing, JanelaEncaminharAtendimento)
+        If janela = IntPtr.Zero Then
+            _ultimaJanelaEncaminhamentoAtualizada = IntPtr.Zero
+            _ultimoDataHoraEncaminhamentoAtualizado = String.Empty
+            Return
+        End If
+
+        Dim dataHoraAtendimento As DateTime = dtpData.Value.Date.Add(DateTime.Now.TimeOfDay)
+        Dim dataHoraAtualizacao As String = dataHoraAtendimento.ToString("dd/MM/yyyy HH:mm", CultureInfo.InvariantCulture)
+        If janela = _ultimaJanelaEncaminhamentoAtualizada AndAlso
+           dataHoraAtualizacao = _ultimoDataHoraEncaminhamentoAtualizado Then Return
+
+        If PreencherDataHoraEncaminhamento(janela) Then
+            _ultimaJanelaEncaminhamentoAtualizada = janela
+            _ultimoDataHoraEncaminhamentoAtualizado = dataHoraAtualizacao
+        End If
+    End Sub
+
+    Private Sub ObservadorJanelaConferencia_Tick(sender As Object, e As EventArgs)
+        AtualizarDataConsultaSeAberta()
+        AtualizarDataHoraEncaminhamentoSeAberta()
+    End Sub
+
+    Private Sub dtpData_ValueChanged(sender As Object, e As EventArgs) Handles dtpData.ValueChanged
+        ' Atualiza imediatamente quando a tela da Prefeitura já está aberta.
+        AtualizarDataConsultaSeAberta()
+        AtualizarDataHoraEncaminhamentoSeAberta()
     End Sub
 
     Public Sub Confirmar(ByVal qtd As Integer)
-        StartOrShowProcess("Prefeitura")
+        If Not PrepararDataConsulta() Then Return
 
         For i As Integer = 1 To qtd
             SendKeys.Send("%(c)") 'for Alt-C
@@ -66,7 +318,7 @@ Public Class Main
     End Sub
 
     Public Sub Confirmar_Procedimento(ByVal qtd As Integer)
-        StartOrShowProcess("Prefeitura")
+        If Not PrepararDataConsulta() Then Return
         Try
 
             Clipboard.SetText(cbProcedimentos.Text)
@@ -254,9 +506,21 @@ Public Class Main
         ' Registra para receber notificações do clipboard
         AddClipboardFormatListener(Me.Handle)
         ToolStripStatusLabel1.Text = "Monitor de clipboard ativo."
+
+        ' Detecta a abertura da tela PM768 e aplica automaticamente a data do dtpData.
+        _observadorJanelaConferencia = New System.Windows.Forms.Timer()
+        _observadorJanelaConferencia.Interval = 500
+        AddHandler _observadorJanelaConferencia.Tick, AddressOf ObservadorJanelaConferencia_Tick
+        _observadorJanelaConferencia.Start()
+        AtualizarDataConsultaSeAberta()
     End Sub
     Private Sub Main_FormClosing(sender As Object, e As FormClosingEventArgs) Handles MyBase.FormClosing
         RemoveClipboardFormatListener(Me.Handle)
+
+        If _observadorJanelaConferencia IsNot Nothing Then
+            _observadorJanelaConferencia.Stop()
+            _observadorJanelaConferencia.Dispose()
+        End If
     End Sub
 
     ' Intercepta mensagens do Windows
@@ -305,13 +569,6 @@ Public Class Main
                                 reenableTimer.Start()
                             End Try
                         End If
-
-                        ' Atualiza UI / log (opcional)
-                        'lstFoundCpfs.Items.Insert(0, $"{DateTime.Now:HH:mm:ss} - {raw}")
-                        'lblStatus.Text = "CPF normalizado para clipboard: " & raw
-
-                        ' Se só quiser a primeira ocorrência, descomente a linha abaixo:
-                        ' Exit For
 
                         ToolStripStatusLabel1.Text = $"CPF encontrado: {text}"
 
