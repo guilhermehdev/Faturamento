@@ -34,6 +34,10 @@ Public Class Main
     End Function
 
     <DllImport("user32.dll", CharSet:=CharSet.Unicode, SetLastError:=True)>
+    Private Shared Function GetClassName(ByVal hWnd As IntPtr, ByVal className As System.Text.StringBuilder, ByVal maxLength As Integer) As Integer
+    End Function
+
+    <DllImport("user32.dll", CharSet:=CharSet.Unicode, SetLastError:=True)>
     Private Shared Function SetWindowText(ByVal hWnd As IntPtr, ByVal text As String) As Boolean
     End Function
 
@@ -68,7 +72,8 @@ Public Class Main
     Private _ultimaJanelaAtualizada As IntPtr = IntPtr.Zero
     Private _ultimaDataAtualizada As String = String.Empty
     Private _ultimaJanelaEncaminhamentoAtualizada As IntPtr = IntPtr.Zero
-    Private _ultimoDataHoraEncaminhamentoAtualizado As String = String.Empty
+    Private _ultimaDataEncaminhamentoAtualizada As String = String.Empty
+    Private _atualizandoDataEncaminhamento As Boolean = False
 
     ' --- API Windows para ouvir alterações no clipboard ---
     <DllImport("user32.dll", SetLastError:=True)>
@@ -129,6 +134,12 @@ Public Class Main
         Return texto.ToString().Trim()
     End Function
 
+    Private Function ClasseDaJanela(ByVal hWnd As IntPtr) As String
+        Dim classe As New System.Text.StringBuilder(128)
+        GetClassName(hWnd, classe, classe.Capacity)
+        Return classe.ToString()
+    End Function
+
     Private Function PreencherDataConsulta(ByVal janela As IntPtr) As Boolean
         Dim dataConsulta As String = dtpData.Value.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture)
         Dim campoEncontrado As Boolean = False
@@ -171,59 +182,21 @@ Public Class Main
         Return False
     End Function
 
-    Private Function PreencherDataHoraEncaminhamento(ByVal janela As IntPtr) As Boolean
-        Dim dataHoraAtendimento As DateTime = dtpData.Value.Date.Add(DateTime.Now.TimeOfDay)
-        Dim dataAtendimento As String = dataHoraAtendimento.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture)
-        Dim horaAtendimento As String = dataHoraAtendimento.ToString("HH:mm", CultureInfo.InvariantCulture)
-        Dim dataAtualizada As Boolean = False
-        Dim horaAtualizada As Boolean = False
-
+    Private Function PreencherDataEncaminhamento(ByVal janela As IntPtr) As Boolean
+        Dim dataAtendimento As String = dtpData.Value.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture)
         If janela = IntPtr.Zero Then Return False
 
-        Dim callback As EnumChildWindowCallback = Nothing
-        callback = Function(hWnd, lParam)
-                       Dim textoAtual As String = TextoDaJanela(hWnd)
-                       Dim valorDataHora As DateTime
-                       Dim formatosDataHora() As String = {"dd/MM/yyyy HH:mm", "d/M/yyyy H:mm"}
-                       Dim formatosData() As String = {"dd/MM/yyyy", "d/M/yyyy"}
-                       Dim formatosHora() As String = {"HH:mm", "H:mm"}
-
-                       If DateTime.TryParseExact(textoAtual, formatosDataHora, CultureInfo.InvariantCulture,
-                                                 DateTimeStyles.None, valorDataHora) Then
-                           If SetWindowText(hWnd, dataHoraAtendimento.ToString("dd/MM/yyyy HH:mm")) Then
-                               dataAtualizada = True
-                               horaAtualizada = True
-                           End If
-                       ElseIf DateTime.TryParseExact(textoAtual, formatosData, CultureInfo.InvariantCulture,
-                                                     DateTimeStyles.None, valorDataHora) Then
-                           dataAtualizada = SetWindowText(hWnd, dataAtendimento) OrElse dataAtualizada
-                       ElseIf DateTime.TryParseExact(textoAtual, formatosHora, CultureInfo.InvariantCulture,
-                                                     DateTimeStyles.None, valorDataHora) Then
-                           horaAtualizada = SetWindowText(hWnd, horaAtendimento) OrElse horaAtualizada
-                       End If
-
-                       Return Not (dataAtualizada AndAlso horaAtualizada)
-                   End Function
-
-        EnumChildWindows(janela, callback, IntPtr.Zero)
-
-        If dataAtualizada AndAlso horaAtualizada Then Return True
-
-        ' Os campos do PM765 são controles mascarados que, em algumas versões,
-        ' não retornam texto pela API do Windows. Nesse caso, usa a posição fixa
-        ' desses dois campos dentro da janela e preenche por teclado.
+        ' O campo destacado é um controle mascarado. Não usamos SetWindowText
+        ' nem colagem com barras, pois o GACASPP pode deslocar os caracteres.
+        ' A posição fixa do campo é usada somente depois de ativar a janela.
         Dim rect As JanelaRect
         If Not GetWindowRect(janela, rect) Then Return False
 
-        SetForegroundWindow(janela)
+        If SetForegroundWindow(janela) = 0 Then Return False
         Threading.Thread.Sleep(100)
 
-        ' Coordenadas relativas à janela PM765:
-        ' Data: aproximadamente x=50, y=160 | Hora: aproximadamente x=100, y=160.
-        If Not PreencherCampoPorClique(rect.Esquerda + 50, rect.Superior + 160, dataAtendimento) Then Return False
-        If Not PreencherCampoPorClique(rect.Esquerda + 100, rect.Superior + 160, horaAtendimento) Then Return False
-
-        Return True
+        ' Coordenada relativa à janela PM765: campo Data, aproximadamente x=50, y=160.
+        Return PreencherCampoPorClique(rect.Esquerda + 50, rect.Superior + 160, dataAtendimento)
     End Function
 
     Private Function PreencherCampoPorClique(ByVal x As Integer, ByVal y As Integer, ByVal valor As String) As Boolean
@@ -232,9 +205,68 @@ Public Class Main
         mouse_event(MouseLeftDown, 0, 0, 0, IntPtr.Zero)
         mouse_event(MouseLeftUp, 0, 0, 0, IntPtr.Zero)
         Threading.Thread.Sleep(50)
-        SendKeys.SendWait("^a")
-        SendKeys.SendWait(valor)
+
+        If String.IsNullOrEmpty(valor) Then Return True
+
+        ' A máscara aceita os oito dígitos sequenciais. As barras não são
+        ' enviadas, porque podem ser interpretadas como avanço de posição.
+        SendKeys.SendWait("{HOME}")
+        For i As Integer = 1 To 8
+            SendKeys.SendWait("{DELETE}")
+        Next
+        SendKeys.SendWait(valor.Replace("/", String.Empty))
         Return True
+    End Function
+
+    Private Function FocarPesquisaMedico(ByVal janela As IntPtr) As Boolean
+        If janela = IntPtr.Zero Then Return False
+
+        Dim rectJanela As JanelaRect
+        If Not GetWindowRect(janela, rectJanela) Then Return False
+
+        Dim campoPesquisa As IntPtr = IntPtr.Zero
+        Dim menorDistancia As Integer = Integer.MaxValue
+        Dim callback As EnumChildWindowCallback = Nothing
+        callback = Function(hWnd, lParam)
+                       Dim classe As String = ClasseDaJanela(hWnd).ToUpperInvariant()
+                       If Not classe.Contains("EDIT") Then Return True
+
+                       Dim rectCampo As JanelaRect
+                       If Not GetWindowRect(hWnd, rectCampo) Then Return True
+
+                       Dim esquerdaRelativa As Integer = rectCampo.Esquerda - rectJanela.Esquerda
+                       Dim topoRelativo As Integer = rectCampo.Superior - rectJanela.Superior
+                       Dim largura As Integer = rectCampo.Direita - rectCampo.Esquerda
+
+                       ' O filtro de profissionais é o Edit largo abaixo das abas.
+                       If esquerdaRelativa >= 0 AndAlso esquerdaRelativa <= 100 AndAlso
+                          topoRelativo >= 200 AndAlso topoRelativo <= 330 AndAlso
+                          largura >= 250 Then
+                           Dim distancia As Integer = Math.Abs(topoRelativo - 245)
+                           If distancia < menorDistancia Then
+                               menorDistancia = distancia
+                               campoPesquisa = hWnd
+                           End If
+                       End If
+
+                       Return True
+                   End Function
+
+        EnumChildWindows(janela, callback, IntPtr.Zero)
+
+        If campoPesquisa <> IntPtr.Zero Then
+            Dim rectCampo As JanelaRect
+            If GetWindowRect(campoPesquisa, rectCampo) Then
+                Dim centroX As Integer = (rectCampo.Esquerda + rectCampo.Direita) \ 2
+                Dim centroY As Integer = (rectCampo.Superior + rectCampo.Inferior) \ 2
+                SetForegroundWindow(janela)
+                Threading.Thread.Sleep(50)
+                Return PreencherCampoPorClique(centroX, centroY, String.Empty)
+            End If
+        End If
+
+        ' Fallback para versões que não expõem os controles filhos.
+        Return PreencherCampoPorClique(rectJanela.Esquerda + 300, rectJanela.Superior + 245, String.Empty)
     End Function
 
     Private Function PrepararDataConsulta() As Boolean
@@ -274,34 +306,44 @@ Public Class Main
         End If
     End Sub
 
-    Private Sub AtualizarDataHoraEncaminhamentoSeAberta()
+    Private Sub AtualizarDataEncaminhamentoSeAberta()
+        ' SendKeys.SendWait processa eventos da aplicação. Sem este bloqueio,
+        ' o Timer pode entrar novamente durante a própria digitação e iniciar
+        ' outra sequência de números.
+        If _atualizandoDataEncaminhamento Then Return
+
         Dim janela As IntPtr = FindWindow(Nothing, JanelaEncaminharAtendimento)
         If janela = IntPtr.Zero Then
             _ultimaJanelaEncaminhamentoAtualizada = IntPtr.Zero
-            _ultimoDataHoraEncaminhamentoAtualizado = String.Empty
+            _ultimaDataEncaminhamentoAtualizada = String.Empty
             Return
         End If
 
-        Dim dataHoraAtendimento As DateTime = dtpData.Value.Date.Add(DateTime.Now.TimeOfDay)
-        Dim dataHoraAtualizacao As String = dataHoraAtendimento.ToString("dd/MM/yyyy HH:mm", CultureInfo.InvariantCulture)
+        Dim dataAtendimento As String = dtpData.Value.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture)
         If janela = _ultimaJanelaEncaminhamentoAtualizada AndAlso
-           dataHoraAtualizacao = _ultimoDataHoraEncaminhamentoAtualizado Then Return
+           dataAtendimento = _ultimaDataEncaminhamentoAtualizada Then Return
 
-        If PreencherDataHoraEncaminhamento(janela) Then
-            _ultimaJanelaEncaminhamentoAtualizada = janela
-            _ultimoDataHoraEncaminhamentoAtualizado = dataHoraAtualizacao
-        End If
+        _atualizandoDataEncaminhamento = True
+        Try
+            If PreencherDataEncaminhamento(janela) Then
+                _ultimaJanelaEncaminhamentoAtualizada = janela
+                _ultimaDataEncaminhamentoAtualizada = dataAtendimento
+                FocarPesquisaMedico(janela)
+            End If
+        Finally
+            _atualizandoDataEncaminhamento = False
+        End Try
     End Sub
 
     Private Sub ObservadorJanelaConferencia_Tick(sender As Object, e As EventArgs)
         AtualizarDataConsultaSeAberta()
-        AtualizarDataHoraEncaminhamentoSeAberta()
+        AtualizarDataEncaminhamentoSeAberta()
     End Sub
 
     Private Sub dtpData_ValueChanged(sender As Object, e As EventArgs) Handles dtpData.ValueChanged
         ' Atualiza imediatamente quando a tela da Prefeitura já está aberta.
         AtualizarDataConsultaSeAberta()
-        AtualizarDataHoraEncaminhamentoSeAberta()
+        AtualizarDataEncaminhamentoSeAberta()
     End Sub
 
     Public Sub Confirmar(ByVal qtd As Integer)
